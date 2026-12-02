@@ -1,0 +1,31 @@
+name: Build & Verify Microservices
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+          cache: maven
+
+      - name: Build multi-module Maven project
+        run: mvn clean verify -DskipTests
+
+      - name: Verify Docker Compose configuration
+        run: docker compose config --quiet
+
+      - name: Build Docker images for all microservices
+        run: docker compose build

@@ -1,5 +1,6 @@
 # Event-Driven E-Commerce Order & Inventory Platform
 
+[![CI Build](https://github.com/sivaitsme-arch/event-driven-ecommerce-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/sivaitsme-arch/event-driven-ecommerce-platform/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-17-orange?logo=openjdk&logoColor=white)](https://adoptium.net/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.3.5-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![Spring Cloud](https://img.shields.io/badge/Spring%20Cloud-2023.0.3-6DB33F?logo=spring&logoColor=white)](https://spring.io/projects/spring-cloud)
