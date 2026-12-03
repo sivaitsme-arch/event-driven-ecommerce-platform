@@ -14,6 +14,8 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import com.ecommerce.common.event.InventoryResultEvent;
+import com.ecommerce.common.event.OrderDeliveryUpdatedEvent;
+import com.ecommerce.common.event.OrderSupportMessageEvent;
 import com.ecommerce.notification.service.EmailNotificationService;
 
 @ExtendWith({ MockitoExtension.class, OutputCaptureExtension.class })
@@ -68,5 +70,49 @@ class NotificationEventConsumerTest {
 
         assertThat(output.getOut()).doesNotContain("[NOTIFICATION ->");
         verifyNoInteractions(emailNotificationService);
+    }
+
+    @Test
+    void shouldForwardDeliveryUpdatedEventAndDeduplicatePerStatus(CapturedOutput output) {
+        OrderDeliveryUpdatedEvent shipped = new OrderDeliveryUpdatedEvent(201L, "alice@example.com", "SKU-LAPTOP-1", 1, "SHIPPED");
+        OrderDeliveryUpdatedEvent shippedDup = new OrderDeliveryUpdatedEvent(201L, "alice@example.com", "SKU-LAPTOP-1", 1, "SHIPPED");
+        OrderDeliveryUpdatedEvent delivered = new OrderDeliveryUpdatedEvent(201L, "alice@example.com", "SKU-LAPTOP-1", 1, "DELIVERED");
+
+        consumer.handleDeliveryUpdated(shipped);
+        consumer.handleDeliveryUpdated(shippedDup);
+        consumer.handleDeliveryUpdated(delivered);
+
+        assertThat(output.getOut()).contains("[NOTIFICATION -> DELIVERY SHIPPED] Order #201");
+        assertThat(output.getOut()).contains("[NOTIFICATION -> DELIVERY DELIVERED] Order #201");
+        verify(emailNotificationService).sendDeliveryUpdateEmail(shipped);
+        verify(emailNotificationService).sendDeliveryUpdateEmail(delivered);
+        verifyNoMoreInteractions(emailNotificationService);
+    }
+
+    @Test
+    void shouldIgnoreInvalidDeliveryEvents() {
+        consumer.handleDeliveryUpdated(null);
+        consumer.handleDeliveryUpdated(new OrderDeliveryUpdatedEvent(null, "a@b.com", "SKU-1", 1, "SHIPPED"));
+        consumer.handleDeliveryUpdated(new OrderDeliveryUpdatedEvent(202L, "a@b.com", "SKU-1", 1, " "));
+
+        verifyNoInteractions(emailNotificationService);
+    }
+
+    @Test
+    void shouldSendSupportReplyEmailOnlyOnceForAdminReplies(CapturedOutput output) {
+        OrderSupportMessageEvent adminReply = new OrderSupportMessageEvent(
+                501L, 77L, "buyer@example.com", "admin@store.com", "ROLE_ADMIN", "Your parcel has left the hub.");
+        OrderSupportMessageEvent duplicate = new OrderSupportMessageEvent(
+                501L, 77L, "buyer@example.com", "admin@store.com", "ROLE_ADMIN", "Your parcel has left the hub.");
+        OrderSupportMessageEvent customerMsg = new OrderSupportMessageEvent(
+                502L, 77L, "buyer@example.com", "buyer@example.com", "ROLE_CUSTOMER", "Thanks!");
+
+        consumer.handleSupportMessage(adminReply);
+        consumer.handleSupportMessage(duplicate);
+        consumer.handleSupportMessage(customerMsg);
+
+        assertThat(output.getOut()).contains("[NOTIFICATION -> SUPPORT REPLY] Admin replied on Order #77 (messageId=501)");
+        verify(emailNotificationService).sendSupportReplyEmail(adminReply);
+        verifyNoMoreInteractions(emailNotificationService);
     }
 }

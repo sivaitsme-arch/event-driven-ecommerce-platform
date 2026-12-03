@@ -1,0 +1,216 @@
+@if (!showShell()) {
+  <main class="auth-viewport">
+    <router-outlet />
+  </main>
+} @else if (authService.isAdmin()) {
+  <div class="admin-layout">
+    @if (mobileNavOpen()) {
+      <div class="sidebar-scrim" (click)="mobileNavOpen.set(false)" aria-hidden="true"></div>
+    }
+
+    <aside class="admin-sidebar" [class.is-open]="mobileNavOpen()" aria-label="Admin navigation">
+      <div class="sidebar-head">
+        <a class="sidebar-brand" routerLink="/dashboard">
+          <of-brand-logo [size]="30" />
+          <span class="brand-text">{{ brand.name }}</span>
+        </a>
+
+        <button
+          type="button"
+          class="sidebar-close-btn"
+          (click)="mobileNavOpen.set(false)"
+          aria-label="Close navigation menu"
+        >
+          <lucide-icon [img]="Icons.Close" [size]="18" />
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">Workspace</div>
+      <nav class="sidebar-nav" aria-label="Primary admin navigation">
+        <a
+          routerLink="/dashboard"
+          routerLinkActive="active"
+          class="sidebar-link"
+        >
+          <lucide-icon [img]="Icons.Dashboard" [size]="17" aria-hidden="true" />
+          <span>Dashboard</span>
+        </a>
+
+        <a
+          routerLink="/admin/orders"
+          routerLinkActive="active"
+          class="sidebar-link"
+        >
+          <lucide-icon [img]="Icons.AdminOrders" [size]="17" aria-hidden="true" />
+          <span>Admin Orders</span>
+        </a>
+
+        <a
+          routerLink="/admin/inventory"
+          routerLinkActive="active"
+          class="sidebar-link"
+        >
+          <lucide-icon [img]="Icons.Inventory" [size]="17" aria-hidden="true" />
+          <span>Inventory</span>
+        </a>
+
+        <a
+          routerLink="/products"
+          routerLinkActive="active"
+          class="sidebar-link"
+        >
+          <lucide-icon [img]="Icons.Products" [size]="17" aria-hidden="true" />
+          <span>Products</span>
+        </a>
+
+        <a
+          routerLink="/orders"
+          routerLinkActive="active"
+          class="sidebar-link"
+        >
+          <lucide-icon [img]="Icons.Orders" [size]="17" aria-hidden="true" />
+          <span>My Orders</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-footer">
+        @if (authService.user(); as user) {
+          <div class="sidebar-user">
+            <of-avatar [email]="user.email" variant="dark" size="md" />
+            <div class="sidebar-user-meta">
+              <div class="sidebar-user-email" [title]="user.email">{{ user.email }}</div>
+              <div class="sidebar-user-role">Administrator</div>
+            </div>
+          </div>
+        }
+        <button type="button" class="sidebar-signout" (click)="signOut()">
+          <lucide-icon [img]="Icons.LogOut" [size]="15" aria-hidden="true" />
+          <span>Sign out</span>
+        </button>
+      </div>
+    </aside>
+
+    <div class="admin-main">
+      <header class="admin-topbar">
+        <div class="admin-topbar-left">
+          <button
+            type="button"
+            class="mobile-menu-btn"
+            (click)="mobileNavOpen.set(true)"
+            aria-label="Open navigation menu"
+          >
+            <lucide-icon [img]="Icons.Menu" [size]="19" />
+          </button>
+
+          <nav class="breadcrumb" aria-label="Breadcrumb">
+            <span class="breadcrumb-root">{{ brand.name }}</span>
+            <lucide-icon [img]="Icons.ChevronRight" [size]="14" class="breadcrumb-sep" aria-hidden="true" />
+            <span class="breadcrumb-current">{{ breadcrumb() }}</span>
+          </nav>
+        </div>
+
+        <div class="shell-user-actions">
+          <span class="role-badge role-badge--admin">
+            <lucide-icon [img]="Icons.Shield" [size]="12" aria-hidden="true" />
+            <span>Admin</span>
+          </span>
+
+          @if (authService.user(); as user) {
+            <button
+              type="button"
+              class="avatar-menu-trigger"
+              [cdkMenuTriggerFor]="adminUserMenu"
+              [cdkMenuPosition]="avatarMenuPositions"
+              aria-label="Account menu"
+            >
+              <of-avatar [email]="user.email" variant="accent" size="sm" />
+              <span class="trigger-email">{{ user.email }}</span>
+              <lucide-icon [img]="Icons.ChevronDown" [size]="14" aria-hidden="true" />
+            </button>
+
+            <ng-template #adminUserMenu>
+              <div class="of-menu-panel" cdkMenu>
+                <div class="menu-account-head">
+                  <div class="menu-account-email">{{ user.email }}</div>
+                  <div class="menu-account-role">Administrator access</div>
+                </div>
+                <div class="of-menu-divider"></div>
+                <button type="button" class="of-menu-item is-danger" cdkMenuItem (click)="signOut()">
+                  <lucide-icon [img]="Icons.LogOut" [size]="15" aria-hidden="true" />
+                  <span>Sign out</span>
+                </button>
+              </div>
+            </ng-template>
+          }
+        </div>
+      </header>
+
+      <main class="container admin-container">
+        <router-outlet />
+      </main>
+    </div>
+  </div>
+} @else {
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a class="brand" routerLink="/products">
+          <of-brand-logo [size]="30" />
+          <span>{{ brand.name }}</span>
+        </a>
+
+        <nav class="nav-links" aria-label="Main navigation">
+          <a routerLink="/products" routerLinkActive="active">
+            <lucide-icon [img]="Icons.Bag" [size]="15" aria-hidden="true" />
+            <span>Products</span>
+          </a>
+          <a routerLink="/orders" routerLinkActive="active">
+            <lucide-icon [img]="Icons.Orders" [size]="15" aria-hidden="true" />
+            <span>Orders</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="shell-user-actions">
+        <span class="role-badge">
+          <lucide-icon [img]="Icons.User" [size]="12" aria-hidden="true" />
+          <span>Customer</span>
+        </span>
+
+        @if (authService.user(); as user) {
+          <button
+            type="button"
+            class="avatar-menu-trigger"
+            [cdkMenuTriggerFor]="customerUserMenu"
+            [cdkMenuPosition]="avatarMenuPositions"
+            aria-label="Account menu"
+          >
+            <of-avatar [email]="user.email" variant="accent" size="sm" />
+            <span class="trigger-email">{{ user.email }}</span>
+            <lucide-icon [img]="Icons.ChevronDown" [size]="14" aria-hidden="true" />
+          </button>
+
+          <ng-template #customerUserMenu>
+            <div class="of-menu-panel" cdkMenu>
+              <div class="menu-account-head">
+                <div class="menu-account-email">{{ user.email }}</div>
+                <div class="menu-account-role">Customer account</div>
+              </div>
+              <div class="of-menu-divider"></div>
+              <button type="button" class="of-menu-item is-danger" cdkMenuItem (click)="signOut()">
+                <lucide-icon [img]="Icons.LogOut" [size]="15" aria-hidden="true" />
+                <span>Sign out</span>
+              </button>
+            </div>
+          </ng-template>
+        }
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <router-outlet />
+  </main>
+}
+
+<of-toast-container />

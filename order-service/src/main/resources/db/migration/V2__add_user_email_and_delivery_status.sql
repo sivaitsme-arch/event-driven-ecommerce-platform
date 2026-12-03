@@ -1,0 +1,3 @@
+ALTER TABLE orders
+    ADD COLUMN user_email VARCHAR(255) NULL AFTER user_id,
+    ADD COLUMN delivery_status VARCHAR(32) NOT NULL DEFAULT 'NOT_STARTED' AFTER status;

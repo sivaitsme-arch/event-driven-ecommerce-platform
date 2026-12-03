@@ -36,6 +36,9 @@ public class Order {
     @Column(name = "user_id", nullable = false)
     private Long userId;
 
+    @Column(name = "user_email")
+    private String userEmail;
+
     @Column(nullable = false)
     private String sku;
 
@@ -48,6 +51,11 @@ public class Order {
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
     private OrderStatus status;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "delivery_status", nullable = false)
+    @Builder.Default
+    private DeliveryStatus deliveryStatus = DeliveryStatus.NOT_STARTED;
 
     @Column(name = "failure_reason")
     private String failureReason;

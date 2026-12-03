@@ -1,5 +1,7 @@
 package com.ecommerce.inventory.service;
 
+import java.util.List;
+
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,6 +51,22 @@ public class InventoryService {
 		Inventory inventory = inventoryRepository.findBySku(sku)
 				.orElseThrow(() -> new IllegalArgumentException("Inventory not found for SKU: " + sku));
 		return toResponse(inventory);
+	}
+
+	@Transactional(readOnly = true)
+	public List<InventoryResponse> getAllInventory() {
+		return inventoryRepository.findAllByOrderBySkuAsc().stream().map(this::toResponse).toList();
+	}
+
+	@Transactional
+	public InventoryResponse updateStockLevel(String sku, Integer availableQuantity) {
+		if (availableQuantity == null || availableQuantity < 0) {
+			throw new IllegalArgumentException("Available quantity must be non-negative");
+		}
+		Inventory inventory = inventoryRepository.findBySku(sku)
+				.orElseGet(() -> Inventory.builder().sku(sku).availableQuantity(0).reservedQuantity(0).build());
+		inventory.setAvailableQuantity(availableQuantity);
+		return toResponse(inventoryRepository.save(inventory));
 	}
 
 	private InventoryResponse toResponse(Inventory inv) {
