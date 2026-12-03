@@ -23,6 +23,7 @@ A production-oriented, **event-driven microservices platform** built with **Java
 - [Microservices & Infrastructure Directory](#microservices--infrastructure-directory)
 - [Key Architectural Flows](#key-architectural-flows)
 - [Quick Start Guide](#quick-start-guide)
+- [Kubernetes Deployment (minikube / kind)](#kubernetes-deployment-minikube--kind)
 - [End-to-End API Walkthrough](#end-to-end-api-walkthrough)
 - [Testing & Concurrency Verification](#testing--concurrency-verification)
 - [Future Roadmap](#future-roadmap)
@@ -43,7 +44,8 @@ ecommerce-platform/
 ├── order-service/       # Order Saga, delivery lifecycle tracking & order-scoped support chat (Port 8083)
 ├── inventory-service/   # Stock reservation (@Version optimistic locking) & admin stock overview (Port 8084)
 ├── notification-service/# Event-driven HTML email alerts (order, delivery & support replies) via MailHog (Port 8085)
-├── ecommerce-ui/        # Angular 18 storefront: customer delivery tracker, admin ops & support chat drawer (Port 4200)
+├── ecommerce-ui/        # Angular 18 storefront: Nginx SPA container, delivery tracker & chat (Port 4200)
+├── k8s/                 # Kubernetes manifests (00-base, 01-infra, 02-platform, 03-apps + HPAs)
 ├── docker/mysql/        # Database initialization script (auth_db, product_db, order_db, inventory_db)
 ├── docker-compose.yml   # Single-command full-stack container orchestration
 └── pom.xml              # Root Maven parent & module declarations
@@ -226,15 +228,8 @@ flowchart LR
 docker compose up --build -d
 ```
 
-Wait ~30–60 seconds for `mysql` and `eureka-server` healthchecks to turn green and all services to register, then start the Angular 18 storefront:
+Wait ~30–60 seconds for `mysql` and `eureka-server` healthchecks to turn green and all 13 containers (including the containerized `ecommerce-ui` Nginx SPA) to start, then verify:
 
-```bash
-cd ecommerce-ui
-npm install
-npm start
-```
-
-Verify the running endpoints:
 - **Angular 18 Storefront:** http://localhost:4200
 - **Eureka Dashboard:** http://localhost:8761 *(confirm `API-GATEWAY`, `AUTH-SERVICE`, `PRODUCT-SERVICE`, `ORDER-SERVICE`, `INVENTORY-SERVICE`, and `NOTIFICATION-SERVICE` are `UP`)*
 - **API Gateway Base URL:** http://localhost:8090
@@ -264,6 +259,58 @@ mvn -pl inventory-service spring-boot:run
 mvn -pl notification-service spring-boot:run
 mvn -pl api-gateway spring-boot:run
 ```
+
+---
+
+## Kubernetes Deployment (minikube / kind)
+
+The [`k8s/`](k8s/) directory provides layered manifests for deploying all 13 components into the `ecommerce` namespace:
+
+- `k8s/00-base/` — `Namespace`, shared `ecommerce-config` `ConfigMap`, and `ecommerce-secrets` `Secret`
+- `k8s/01-infra/` — `MySQL 8.0` (`5Gi` PVC + `init.sql` `ConfigMap`), `Redis`, single-node `Kafka` KRaft, `MailHog`, and `Zipkin`
+- `k8s/02-platform/` — `eureka-server` and `api-gateway` (`LoadBalancer` on `:8090`)
+- `k8s/03-apps/` — Domain microservices (`auth`, `product`, `order`, `inventory`, `notification`), `ecommerce-ui` (`LoadBalancer` on `:4200`), and CPU-based `HorizontalPodAutoscaler` (`minReplicas: 1`, `maxReplicas: 4`, `70%` CPU) for `order-service` and `inventory-service`
+
+### 1. Build & Load Local Docker Images
+Build all 8 application images via Docker Compose:
+```bash
+docker compose build
+```
+Load the images into your local cluster:
+```bash
+# For minikube:
+for img in eureka-server api-gateway auth-service product-service order-service inventory-service notification-service ecommerce-ui; do
+  minikube image load "ecommerce-platform-${img}:latest"
+done
+
+# Or for kind:
+for img in eureka-server api-gateway auth-service product-service order-service inventory-service notification-service ecommerce-ui; do
+  kind load docker-image "ecommerce-platform-${img}:latest"
+done
+```
+
+### 2. Apply Manifests in Dependency Order
+```bash
+kubectl apply -f k8s/00-base/
+kubectl apply -f k8s/01-infra/
+kubectl apply -f k8s/02-platform/
+kubectl apply -f k8s/03-apps/
+```
+*(Or apply all manifests at once with `kubectl apply -R -f k8s/`.)*
+
+### 3. Verify Pod Readiness & Access Services
+```bash
+kubectl get pods -n ecommerce -w
+kubectl get svc,hpa -n ecommerce
+```
+Once all pods are `Running` / `Ready`, expose or port-forward the UI, gateway, MailHog, and Zipkin locally:
+```bash
+kubectl port-forward -n ecommerce svc/ecommerce-ui 4200:4200
+kubectl port-forward -n ecommerce svc/api-gateway 8090:8090
+kubectl port-forward -n ecommerce svc/mailhog 8025:8025
+kubectl port-forward -n ecommerce svc/zipkin 9411:9411
+```
+*(On `minikube`, you can also run `minikube tunnel` so `LoadBalancer` services `ecommerce-ui:4200` and `api-gateway:8090` bind directly on `localhost`.)*
 
 ---
 
@@ -458,4 +505,4 @@ What is verified across the test suite:
 - **Kafka Dead Letter Topics (DLT) & Retries**: Add `@RetryableTopic` / DLT handlers for poison-pill events and transient serialization failures.
 - **Transactional Outbox Pattern**: Persist domain events in a local outbox table with Debezium CDC or a scheduled relay for guaranteed at-least-once delivery across DB + Kafka boundaries.
 - **Payment Service Integration**: Extend the Choreography Saga (`order-events` → `inventory-events` → `payment-events`) with payment authorization and inventory release compensation on payment decline.
-- **Observability Stack & Kubernetes Deployment**: Integrate Prometheus + Grafana dashboards alongside Zipkin, and provide Helm charts / Kubernetes manifests (`k8s/`) with Horizontal Pod Autoscaling.
+- **Observability Stack & GitOps Packaging**: Integrate Prometheus + Grafana dashboards alongside Zipkin, and package the `k8s/` manifests into Helm charts / Kustomize overlays with environment-specific secret management.
