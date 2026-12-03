@@ -30,7 +30,7 @@ public class OrderService {
 	private final KafkaTemplate<String, OrderCreatedEvent> kafkaTemplate;
 
 	@Transactional
-	public OrderResponse placeOrder(Long userId, OrderRequest request) {
+	public OrderResponse placeOrder(Long userId, String userEmail, OrderRequest request) {
 		BigDecimal totalPrice = request.unitPrice().multiply(BigDecimal.valueOf(request.quantity()));
 
 		Order order = Order.builder().userId(userId).sku(request.sku()).quantity(request.quantity())
@@ -38,8 +38,8 @@ public class OrderService {
 
 		Order savedOrder = orderRepository.saveAndFlush(order);
 
-		OrderCreatedEvent event = new OrderCreatedEvent(savedOrder.getId(), savedOrder.getUserId(), savedOrder.getSku(),
-				savedOrder.getQuantity(), savedOrder.getTotalPrice());
+		OrderCreatedEvent event = new OrderCreatedEvent(savedOrder.getId(), savedOrder.getUserId(), userEmail,
+				savedOrder.getSku(), savedOrder.getQuantity(), savedOrder.getTotalPrice());
 
 		kafkaTemplate.send(ORDER_EVENTS_TOPIC, String.valueOf(savedOrder.getId()), event);
 		log.info("Published OrderCreatedEvent for orderId={}, sku={}, qty={}", savedOrder.getId(), savedOrder.getSku(),

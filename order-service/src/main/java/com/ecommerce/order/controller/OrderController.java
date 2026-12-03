@@ -28,8 +28,11 @@ public class OrderController {
 
 	@PostMapping
 	@ResponseStatus(HttpStatus.ACCEPTED)
-	public OrderResponse placeOrder(@RequestHeader("X-User-Id") Long userId, @Valid @RequestBody OrderRequest request) {
-		return orderService.placeOrder(userId, request);
+	public OrderResponse placeOrder(
+			@RequestHeader("X-User-Id") Long userId,
+			@RequestHeader(value = "X-User-Email", required = false) String userEmail,
+			@Valid @RequestBody OrderRequest request) {
+		return orderService.placeOrder(userId, userEmail, request);
 	}
 
 	@GetMapping("/{id}")

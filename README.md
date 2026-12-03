@@ -41,6 +41,7 @@ ecommerce-platform/
 ├── product-service/     # Product catalog CRUD + Redis Cache-Aside layer (Port 8082)
 ├── order-service/       # Order lifecycle & choreography Saga orchestrator (Port 8083)
 ├── inventory-service/   # Stock reservation with JPA @Version optimistic locking (Port 8084)
+├── notification-service/# Event-driven HTML email notifications via Kafka & MailHog (Port 8085)
 ├── docker/mysql/        # Database initialization script (auth_db, product_db, order_db, inventory_db)
 ├── docker-compose.yml   # Single-command full-stack container orchestration
 └── pom.xml              # Root Maven parent & module declarations
@@ -90,7 +91,13 @@ ecommerce-platform/
                                                    |  - order-events |
                                                    |  - inventory-   |
                                                    |    events       |
-                                                   +-----------------+
+                                                   +--------+--------+
+                                                            | (groupId: notification-service-group)
+                                                            v
+                                                   +--------+------------+     SMTP :1025     +--------------------+
+                                                   |notification-service |------------------->|      MailHog       |
+                                                   |       (:8085)       |                    |  (:8025 Web UI)    |
+                                                   +---------------------+                    +--------------------+
 
    All Services ----(Micrometer Brave Spans / traceId propagation)----> Zipkin (:9411)
 ```
@@ -115,12 +122,15 @@ flowchart LR
     Kafka -->|order-events| Inv
     Inv -->|InventoryResultEvent<br/>topic: inventory-events| Kafka
     Kafka -->|inventory-events| Ord
+    Kafka -->|inventory-events| Notif[notification-service :8085]
+    Notif -->|HTML Email SMTP :1025| MailHog([MailHog :8025 Web UI])
 
     GW -.->|Spans| Zipkin([Zipkin :9411])
     Auth -.-> Zipkin
     Prod -.-> Zipkin
     Ord -.-> Zipkin
     Inv -.-> Zipkin
+    Notif -.-> Zipkin
 ```
 
 ---
@@ -136,9 +146,11 @@ flowchart LR
 | **`product-service`** | `8082` | MySQL (`product_db`) + Redis | Product catalog CRUD with Redis Cache-Aside (`@Cacheable` / `@CacheEvict`, 10-minute TTL) |
 | **`order-service`** | `8083` | MySQL (`order_db`) + Kafka | Order creation (`202 Accepted`), Saga initiation (`order-events`), and async status reconciliation (`inventory-events`) |
 | **`inventory-service`** | `8084` | MySQL (`inventory_db`) + Kafka | Stock management, flash-sale concurrency control (`@Version`), and Kafka stock reservation consumer |
+| **`notification-service`** | `8085` | Kafka + SMTP (MailHog) | Independent Kafka consumer (`notification-service-group`) sending HTML order confirmation/cancellation emails via `JavaMailSender` |
 | **`mysql`** | `3307` (host) / `3306` | Persistent Volume (`mysql_data`) | MySQL 8.0 hosting isolated per-service schemas initialized via `docker/mysql/init.sql` & Flyway |
 | **`redis`** | `6379` | In-Memory | Distributed cache for `product-service` (`products::<id>`) |
-| **`kafka`** | `9092` | KRaft Broker | Event backbone bridging `order-service` and `inventory-service` via `order-events` and `inventory-events` |
+| **`kafka`** | `9092` | KRaft Broker | Event backbone connecting `order-service`, `inventory-service`, and `notification-service` via `order-events` and `inventory-events` |
+| **`mailhog`** | `1025` (SMTP) / `8025` (Web UI) | In-Memory | Local SMTP capture server and web inbox UI (`http://localhost:8025`) for inspecting rendered HTML order emails |
 | **`zipkin`** | `9411` | In-Memory | Distributed trace collector visualizing end-to-end HTTP and Kafka spans |
 
 ---
@@ -147,7 +159,7 @@ flowchart LR
 
 ### 1. Security & Zero-Trust Edge Routing
 1. **Stateless Edge Validation (`AuthenticationFilter`)**: All protected routes (`/api/v1/users/**`, `/api/v1/products/**`, `/api/v1/orders/**`, `/api/v1/inventory/**`) pass through `AuthenticationFilter` in `api-gateway`. The filter extracts the `Authorization: Bearer <token>` header and verifies the HMAC-SHA signature locally using `JwtUtil`—zero database calls on the hot path.
-2. **Header Spoofing Prevention**: Before forwarding a verified request downstream, `AuthenticationFilter` explicitly strips any client-supplied `X-User-Id` and `X-User-Roles` headers and injects trusted values extracted from the verified JWT claims (`userId`, `role`).
+2. **Header Spoofing Prevention**: Before forwarding a verified request downstream, `AuthenticationFilter` explicitly strips any client-supplied `X-User-Id`, `X-User-Roles`, and `X-User-Email` headers and injects trusted values extracted from the verified JWT claims (`userId`, `role`, and `sub` email).
 3. **Downstream RBAC**: Admin-only operations (`POST/PUT/DELETE /api/v1/products/**` and `POST /api/v1/inventory/stock`) enforce `ROLE_ADMIN` against the trusted `X-User-Roles` header.
 4. **Single-Use Refresh Token Rotation (`auth-service`)**:
     - `POST /api/v1/auth/refresh` invokes `RefreshTokenService.rotateRefreshToken(...)`, which marks the presented UUID refresh token as `revoked = true` and issues a fresh access + refresh token pair.
@@ -163,17 +175,18 @@ flowchart LR
 - Inside `InventoryService.reserveStock(StockRequest)` (`@Transactional`), checking `availableQuantity >= quantity`, deducting `availableQuantity`, incrementing `reservedQuantity`, and calling `inventoryRepository.saveAndFlush(inventory)` triggers Hibernate's optimistic lock check (`WHERE id = ? AND version = ?`).
 - If concurrent checkouts read the same stock row simultaneously during a flash sale, exactly one transaction commits and increments `version`; competing transactions fail immediately with `ObjectOptimisticLockingFailureException` (mapped to `409 Conflict` / Saga compensation), preventing negative stock.
 
-### 4. Choreography-Based Order Saga (Happy Path & Compensation)
-1. **Initiation (`POST /api/v1/orders`)**: `order-service` persists the order with `status = PENDING` in `order_db`, immediately publishes `OrderCreatedEvent(orderId, userId, sku, quantity, totalPrice)` to Kafka topic `order-events` keyed by `orderId`, and returns `202 Accepted` to the client.
+### 4. Choreography-Based Order Saga (Happy Path, Compensation & Notifications)
+1. **Initiation (`POST /api/v1/orders`)**: `order-service` persists the order with `status = PENDING` in `order_db`, immediately publishes `OrderCreatedEvent(orderId, userId, userEmail, sku, quantity, totalPrice)` to Kafka topic `order-events` keyed by `orderId`, and returns `202 Accepted` to the client.
 2. **Async Stock Reservation (`InventoryEventConsumer`)**: `inventory-service` consumes `OrderCreatedEvent` (`groupId = "inventory-service-group"`) and invokes `inventoryService.reserveStock(new StockRequest(event.sku(), event.quantity()))`.
 3. **Outcome Event (`inventory-events`)**:
-    - **Happy Path**: Reservation succeeds → `InventoryEventConsumer` publishes `InventoryResultEvent(orderId, sku, quantity, true, null)` to `inventory-events`.
-    - **Failure / Compensation**: Insufficient stock, missing SKU, or concurrency conflict throws an exception → `InventoryEventConsumer` publishes `InventoryResultEvent(orderId, sku, quantity, false, ex.getMessage())` to `inventory-events`.
+    - **Happy Path**: Reservation succeeds → `InventoryEventConsumer` publishes `InventoryResultEvent(orderId, userEmail, sku, quantity, true, null)` to `inventory-events`.
+    - **Failure / Compensation**: Insufficient stock, missing SKU, or concurrency conflict throws an exception → `InventoryEventConsumer` publishes `InventoryResultEvent(orderId, userEmail, sku, quantity, false, ex.getMessage())` to `inventory-events`.
 4. **Idempotent Order Reconciliation (`OrderService.handleInventoryResult`)**: `order-service` consumes `InventoryResultEvent` (`groupId = "order-service-group"`), checks `if (order.getStatus() != OrderStatus.PENDING) return;` to ignore duplicate deliveries, and transitions the order to `CONFIRMED` or `CANCELLED` (persisting `failureReason`).
+5. **Parallel Email Notification (`NotificationEventConsumer`)**: `notification-service` subscribes to `inventory-events` with its own independent consumer group (`groupId = "notification-service-group"`), guards against duplicate redeliveries by `orderId`, and invokes `EmailNotificationService` (`JavaMailSender`) to deliver a rendered HTML confirmation or cancellation email to `userEmail` via MailHog (`:1025` SMTP / `:8025` Web UI).
 
 ### 5. Resilience & Distributed Observability
 - **Circuit Breakers & Timeouts (`api-gateway`)**: Both `product-service` (`productServiceBreaker` → `forward:/fallback/products`) and `order-service` (`orderServiceBreaker` → `forward:/fallback/orders`) routes are wrapped with Resilience4j (`slidingWindowSize: 10`, `minimumNumberOfCalls: 5`, `failureRateThreshold: 50%`, `waitDurationInOpenState: 10s`, `timeoutDuration: 3s`). When a downstream service is unreachable or slow, `FallbackController` returns a clean `503 Service Unavailable` JSON payload (`status`, `error`, `message`, `timestamp`).
-- **End-to-End Distributed Tracing**: All five edge and domain services (`api-gateway`, `auth-service`, `product-service`, `order-service`, `inventory-service`) use `micrometer-tracing-bridge-brave` and `zipkin-reporter-brave` with `1.0` sampling probability (`100%`) and structured log correlation (`[%X{traceId:-},%X{spanId:-}]`). Both `order-service` and `inventory-service` enable `spring.kafka.template.observation-enabled: true` and `spring.kafka.listener.observation-enabled: true`, preserving the exact same `traceId` across HTTP and Kafka boundaries into Zipkin (`:9411`).
+- **End-to-End Distributed Tracing**: All six edge and domain services (`api-gateway`, `auth-service`, `product-service`, `order-service`, `inventory-service`, `notification-service`) use `micrometer-tracing-bridge-brave` and `zipkin-reporter-brave` with `1.0` sampling probability (`100%`) and structured log correlation (`[%X{traceId:-},%X{spanId:-}]`). `order-service`, `inventory-service`, and `notification-service` enable `spring.kafka.template.observation-enabled: true` and/or `spring.kafka.listener.observation-enabled: true`, preserving the exact same `traceId` across HTTP and Kafka boundaries into Zipkin (`:9411`).
 
 ---
 
@@ -191,8 +204,9 @@ docker compose up --build -d
 ```
 
 Wait ~30–60 seconds for `mysql` and `eureka-server` healthchecks to turn green and all services to register, then verify:
-- **Eureka Dashboard:** http://localhost:8761 *(confirm `API-GATEWAY`, `AUTH-SERVICE`, `PRODUCT-SERVICE`, `ORDER-SERVICE`, and `INVENTORY-SERVICE` are `UP`)*
+- **Eureka Dashboard:** http://localhost:8761 *(confirm `API-GATEWAY`, `AUTH-SERVICE`, `PRODUCT-SERVICE`, `ORDER-SERVICE`, `INVENTORY-SERVICE`, and `NOTIFICATION-SERVICE` are `UP`)*
 - **API Gateway Base URL:** http://localhost:8090
+- **MailHog Web Inbox UI:** http://localhost:8025 *(inspect rendered HTML order confirmation & cancellation emails)*
 - **Zipkin Tracing UI:** http://localhost:9411
 
 Check live container status:
@@ -203,9 +217,9 @@ docker compose ps
 ### Option B: Local Development (Infrastructure in Docker, Services via Maven / IDE)
 Start only the backing infrastructure services:
 ```bash
-docker compose up -d mysql redis kafka zipkin
+docker compose up -d mysql redis kafka zipkin mailhog
 ```
-> **Kafka Listener Note for Host Runs:** `docker-compose.yml` sets `KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092` for container-to-container networking. When running `order-service` and `inventory-service` directly on your Windows/macOS host (`localhost:9092`), add an `EXTERNAL://localhost:9092` listener (or temporarily advertise `PLAINTEXT://localhost:9092`) in `docker-compose.yml` so host producers/consumers can reach the broker.
+> **Kafka Listener Note for Host Runs:** `docker-compose.yml` sets `KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092` for container-to-container networking. When running `order-service`, `inventory-service`, and `notification-service` directly on your Windows/macOS host (`localhost:9092`), add an `EXTERNAL://localhost:9092` listener (or temporarily advertise `PLAINTEXT://localhost:9092`) in `docker-compose.yml` so host producers/consumers can reach the broker.
 Then build and boot the services in order (`eureka-server` first):
 ```bash
 mvn clean package -DskipTests
@@ -214,6 +228,7 @@ mvn -pl auth-service spring-boot:run
 mvn -pl product-service spring-boot:run
 mvn -pl order-service spring-boot:run
 mvn -pl inventory-service spring-boot:run
+mvn -pl notification-service spring-boot:run
 mvn -pl api-gateway spring-boot:run
 ```
 
@@ -329,7 +344,9 @@ curl -i -X POST http://localhost:8090/api/v1/orders \
 curl -s http://localhost:8090/api/v1/orders/2 -H "Authorization: Bearer $CUSTOMER_TOKEN"
 # -> "status": "CANCELLED", "failureReason": "Insufficient stock for SKU: SKU-LAPTOP-01. Available: 3"
 ```
-Open **Zipkin** at http://localhost:9411 and click **Run Query** to inspect the full distributed trace linking `api-gateway` → `order-service` → Kafka (`order-events`) → `inventory-service` → Kafka (`inventory-events`) → `order-service` under a single `traceId`.
+Open **MailHog** at http://localhost:8025 to view the live rendered HTML order confirmation and cancellation emails sent to `customer@ecommerce.com`.
+
+Open **Zipkin** at http://localhost:9411 and click **Run Query** to inspect the full distributed trace linking `api-gateway` → `order-service` → Kafka (`order-events`) → `inventory-service` → Kafka (`inventory-events`) → `order-service` & `notification-service` under a single `traceId`.
 
 ### Step 5: Verify Circuit Breaker Fallback
 Simulate a downstream outage by stopping `order-service` and sending a request through `api-gateway`:
@@ -363,5 +380,4 @@ docker compose start order-service
 - **Kafka Dead Letter Topics (DLT) & Retries**: Add `@RetryableTopic` / DLT handlers for poison-pill events and transient serialization failures.
 - **Transactional Outbox Pattern**: Persist `OrderCreatedEvent` and `InventoryResultEvent` in a local outbox table with Debezium CDC or a scheduled relay for guaranteed at-least-once delivery across DB + Kafka boundaries.
 - **Payment Service Integration**: Extend the Choreography Saga (`order-events` → `inventory-events` → `payment-events`) with payment authorization and inventory release compensation on payment decline.
-- **Notification Service Integration**: Add a `notification-service` microservice to consume `inventory-events` / order confirmation events and dispatch email/webhook notifications.
 - **Observability Stack & Kubernetes Deployment**: Integrate Prometheus + Grafana dashboards alongside Zipkin, and provide Helm charts / Kubernetes manifests with Horizontal Pod Autoscaling.
